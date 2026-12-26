@@ -1,0 +1,2877 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#181818" />
+    <meta
+      name="description"
+      content="Trace New York taxi records through a local DuckLake. Inspect Parquet storage, SQLite snapshots, and the files DuckDB reads for each query."
+    />
+    <meta property="og:title" content="DuckLake Local Architecture" />
+    <meta
+      property="og:description"
+      content="An interactive map of DuckDB, the SQLite catalog, and Parquet files."
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='9' fill='%23f8d76b'/%3E%3Cpath d='M11 16l9-5 9 5-9 5-9-5zm0 5 9 5 9-5m-18 5 9 5 9-5' fill='none' stroke='%23181818' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <title>DuckLake Local Architecture</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --page: #181818;
+        --panel: #1f1f1f;
+        --board: #191918;
+        --line: #3d3b34;
+        --soft-line: #35342f;
+        --text: #f3f0e7;
+        --dim: #c5bfaf;
+        --muted: #a6a093;
+        --accent: #f8d76b;
+        --accent-ink: #27210f;
+        --purple: #c9b5ee;
+        --green: #a5d9bf;
+        --mono: "Cascadia Code", "Geist Mono", Consolas, monospace;
+        --sans: Geist, "Segoe UI", sans-serif;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-padding-top: 1rem;
+      }
+      body {
+        margin: 0;
+        background: var(--page);
+        color: var(--text);
+        font: 1rem/1.55 var(--sans);
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      figure,
+      ol,
+      dl,
+      dd {
+        margin: 0;
+      }
+      a {
+        color: inherit;
+        text-underline-offset: 0.24em;
+      }
+      button,
+      select {
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:disabled {
+        cursor: default;
+      }
+      button,
+      a,
+      select {
+        -webkit-tap-highlight-color: transparent;
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      code,
+      kbd,
+      pre {
+        font-family: var(--mono);
+      }
+      code {
+        overflow-wrap: anywhere;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      svg {
+        display: block;
+        width: 1.25rem;
+        height: 1.25rem;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .symbols {
+        position: absolute;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      }
+      .wrap {
+        width: min(90rem, calc(100% - clamp(1.5rem, 7vw, 8rem)));
+        margin-inline: auto;
+      }
+      .skip-link {
+        position: fixed;
+        z-index: 5;
+        top: 0.5rem;
+        left: 0.5rem;
+        padding: 0.5rem 1rem;
+        background: var(--accent);
+        color: var(--accent-ink);
+        transform: translateY(-200%);
+      }
+      .skip-link:focus {
+        transform: none;
+      }
+
+      .topbar {
+        border-bottom: 1px solid var(--soft-line);
+      }
+      .topbar-inner {
+        min-height: 3.5rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.75rem;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.65rem;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        white-space: nowrap;
+      }
+      .brand-icon {
+        display: grid;
+        place-items: center;
+        color: var(--accent-ink);
+        background: var(--accent);
+        width: 2rem;
+        height: 2rem;
+        border-radius: 0.4rem;
+      }
+      .brand-icon svg {
+        width: 1.1rem;
+        height: 1.1rem;
+      }
+      .project-context {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        color: var(--muted);
+        font: 0.75rem/1.5 var(--mono);
+        white-space: nowrap;
+      }
+      .project-context span {
+        width: 0.3rem;
+        height: 0.3rem;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+
+      .architecture-page {
+        padding-bottom: 1.25rem;
+      }
+      .intro {
+        display: flex;
+        justify-content: space-between;
+        align-items: end;
+        gap: 2rem;
+        padding-block: 1.25rem 1rem;
+      }
+      .kicker,
+      .rail-label,
+      .diagram-bar,
+      .node-role {
+        color: var(--muted);
+        font: 0.75rem/1.4 var(--mono);
+        letter-spacing: 0.065em;
+        text-transform: uppercase;
+      }
+      .kicker {
+        color: var(--accent);
+      }
+      h1 {
+        font-size: clamp(2.75rem, 5vw, 3.75rem);
+        line-height: 1;
+        font-weight: 650;
+        letter-spacing: -0.075em;
+        margin-block: 0.4rem 0.55rem;
+      }
+      .intro-copy {
+        color: var(--dim);
+        max-width: 46rem;
+        text-wrap: pretty;
+      }
+      .dataset {
+        padding: 0.15rem 0 0.25rem 1.15rem;
+        border-left: 1px solid var(--line);
+        flex: none;
+      }
+      .dataset strong {
+        display: block;
+        font: 1.55rem/1.25 var(--mono);
+        color: var(--accent);
+        letter-spacing: -0.055em;
+      }
+      .dataset span {
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+
+      .explorer {
+        overflow: clip;
+        border: 1px solid var(--line);
+        border-radius: 0.8rem;
+        background: var(--panel);
+      }
+      .workspace {
+        display: grid;
+        grid-template-columns: minmax(10.75rem, 0.52fr) minmax(
+            20rem,
+            1.95fr
+          ) minmax(18.5rem, 0.94fr);
+        min-height: 28.125rem;
+      }
+      .rail {
+        padding: 1.3rem 0.8rem 1rem;
+      }
+      .rail > .rail-label {
+        padding: 0 0 1rem 0.55rem;
+      }
+      .phases {
+        display: grid;
+        gap: 0.35rem;
+        list-style: none;
+        padding: 0;
+      }
+      .phases button {
+        width: 100%;
+        min-height: 2.75rem;
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        text-align: left;
+        border: 1px solid transparent;
+        border-radius: 0.375rem;
+        background: transparent;
+        color: var(--dim);
+        padding: 0.45rem 0.55rem;
+        font-size: 0.875rem;
+        line-height: 1.2;
+        transition:
+          background 0.25s var(--ease),
+          border-color 0.25s var(--ease),
+          color 0.25s var(--ease);
+      }
+      .phases button:hover {
+        color: var(--text);
+        background: #292823;
+      }
+      .phases button[aria-pressed="true"] {
+        color: var(--accent);
+        background: #302919;
+        border-color: #6f592b;
+        font-weight: 650;
+      }
+      .phase-index {
+        color: var(--muted);
+        font: 0.75rem/1 var(--mono);
+      }
+      .phases button[aria-pressed="true"] .phase-index {
+        color: var(--accent);
+      }
+
+      .diagram {
+        display: grid;
+        grid-template-rows: auto auto auto auto;
+        align-content: start;
+        min-width: 0;
+        background: var(--board);
+        border-inline: 1px solid var(--line);
+      }
+      .diagram-bar {
+        padding: 0.85rem 1rem;
+        display: flex;
+        justify-content: space-between;
+        gap: 0.6rem;
+        border-bottom: 1px solid var(--soft-line);
+      }
+      .diagram-key {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        white-space: nowrap;
+        text-transform: none;
+        letter-spacing: 0;
+      }
+      .map {
+        --trace-color: var(--accent);
+        --trace-bg: #302919;
+        position: relative;
+        min-height: 19.5rem;
+        background-image: radial-gradient(
+          circle,
+          #5a554a 0.75px,
+          transparent 1px
+        );
+        background-size: 17px 17px;
+        background-position: center;
+      }
+      .map[data-tone="catalog"] {
+        --trace-color: var(--purple);
+        --trace-bg: #332941;
+      }
+      .map[data-tone="data"] {
+        --trace-color: var(--green);
+        --trace-bg: #243a2e;
+      }
+      .wires {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        overflow: visible;
+        stroke-width: 1.35;
+      }
+      .wires > path {
+        stroke: #827e72;
+        stroke-dasharray: 4 5;
+        vector-effect: non-scaling-stroke;
+      }
+      .wires > .is-active {
+        stroke: var(--trace-color);
+        stroke-dasharray: none;
+        stroke-width: 1.65;
+        opacity: 0.75;
+      }
+      #wire-progress {
+        stroke: var(--trace-color);
+        stroke-width: 2.8;
+      }
+      #arrow-active path {
+        stroke: var(--trace-color);
+      }
+      .node {
+        position: absolute;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 0.12rem;
+        width: min(26%, 10.25rem);
+        min-height: 6.65rem;
+        padding: 0.7rem 0.65rem;
+        transform: translate(-50%, -50%);
+        border-radius: 0.45rem;
+        border: 1px solid #555145;
+        background: #272621;
+        color: var(--text);
+        text-align: left;
+        transition:
+          background 0.25s var(--ease),
+          border-color 0.25s var(--ease),
+          box-shadow 0.25s var(--ease);
+      }
+      .node:hover {
+        background: #333026;
+        border-color: var(--node-color, var(--accent));
+      }
+      .node.is-active {
+        border-color: var(--trace-color);
+        box-shadow: 0 0 0 2px #151411;
+      }
+      .map[data-arrived="true"] .node.is-target {
+        background: var(--trace-bg);
+        box-shadow:
+          0 0 0 2px #151411,
+          0 0 0 4px var(--trace-bg);
+      }
+      .node-icon {
+        display: grid;
+        place-items: center;
+        width: 1.65rem;
+        height: 1.65rem;
+        border-radius: 0.35rem;
+        background: var(--node-bg, #383020);
+        color: var(--node-color, var(--accent));
+        margin-bottom: 0.22rem;
+        flex: none;
+      }
+      .node-icon svg {
+        width: 1.02rem;
+        height: 1.02rem;
+      }
+      .node-role {
+        line-height: 1.15;
+        font-size: 0.63rem;
+      }
+      .node strong {
+        font-size: 1rem;
+        font-weight: 650;
+        line-height: 1.18;
+      }
+      .node-path {
+        color: var(--dim);
+        font: 0.66rem/1.25 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .node-source {
+        left: 16%;
+        top: 29%;
+      }
+      .node-engine {
+        left: 50%;
+        top: 29%;
+        --node-bg: #151515;
+      }
+      .node-result {
+        left: 84%;
+        top: 29%;
+      }
+      .node-catalog {
+        left: 26%;
+        top: 75%;
+        --node-color: var(--purple);
+        --node-bg: #342c43;
+      }
+      .node-storage {
+        left: 74%;
+        top: 75%;
+        --node-color: var(--green);
+        --node-bg: #28382e;
+      }
+      .wire-note {
+        position: absolute;
+        z-index: 0;
+        top: 53%;
+        padding: 0.1rem 0.26rem;
+        transform: translateX(-50%);
+        background: var(--board);
+        color: var(--dim);
+        white-space: nowrap;
+        font: 0.65rem/1.3 var(--mono);
+      }
+      .download-note {
+        left: 16%;
+        top: 0.25rem;
+        color: var(--green);
+      }
+      .catalog-note {
+        left: 26%;
+      }
+      .storage-note {
+        left: 74%;
+      }
+      .trace-payload {
+        position: absolute;
+        z-index: 2;
+        top: 0;
+        left: 0;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-height: 2.35rem;
+        max-width: calc(100% - 0.5rem);
+        padding: 0.28rem 0.58rem;
+        border: 1px solid var(--trace-color);
+        border-radius: 0.36rem;
+        background: var(--trace-bg);
+        box-shadow: 0 2px 9px #111b;
+        color: var(--trace-color);
+        font: 0.78rem/1.2 var(--mono);
+        white-space: nowrap;
+        pointer-events: none;
+        will-change: transform;
+      }
+      .payload-kind {
+        display: block;
+        color: var(--dim);
+        font: 0.56rem/1.25 var(--mono);
+        letter-spacing: 0.08em;
+      }
+      .trace-payload strong {
+        font-weight: 650;
+      }
+      .trace-payload[data-in-transit="true"] {
+        box-shadow: 0 0 16px
+          color-mix(in srgb, var(--trace-color) 28%, transparent);
+      }
+      .payload-led {
+        width: 0.52rem;
+        height: 0.52rem;
+        background: currentColor;
+        border-radius: 1px;
+        transform: rotate(45deg);
+      }
+      .flow-status {
+        display: grid;
+        align-content: start;
+        gap: 0.22rem;
+        min-height: 6.5rem;
+        padding: 0.65rem 1rem 0.75rem;
+        border-top: 1px solid var(--soft-line);
+        color: var(--dim);
+        font-size: 0.85rem;
+        line-height: 1.4;
+      }
+      .trace-route {
+        color: var(--accent);
+        font: 0.69rem/1.3 var(--mono);
+      }
+      .flow-status strong {
+        color: var(--text);
+        font-size: 1.1rem;
+        line-height: 1.25;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      .trace-navigation {
+        display: flex;
+        align-items: start;
+        gap: 0.5rem;
+        border-top: 1px solid var(--soft-line);
+        padding: 0.55rem 0.55rem 0.65rem;
+      }
+      .trace-steps {
+        display: flex;
+        flex: 1;
+        flex-wrap: wrap;
+        gap: 0.3rem;
+        list-style: none;
+        padding: 0;
+      }
+      .trace-steps li {
+        flex: 1 1 3.9rem;
+      }
+      .trace-steps button,
+      .trace-step-arrows button {
+        position: relative;
+        min-width: 0;
+        width: 100%;
+        min-height: 2.75rem;
+        border: 1px solid var(--soft-line);
+        border-radius: 0.32rem;
+        background: #25241f;
+        color: var(--dim);
+        line-height: 1.15;
+      }
+      .trace-steps button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 0.14rem 0.3rem;
+        padding: 0.24rem 0.2rem;
+        font-size: 0.7rem;
+      }
+      .trace-steps button span {
+        font: 0.62rem/1.1 var(--mono);
+        color: var(--muted);
+      }
+      .trace-steps button:hover,
+      .trace-step-arrows button:hover:enabled {
+        border-color: #80745c;
+        background: #302b20;
+      }
+      .trace-steps button[aria-current="step"] {
+        border-color: #8f7232;
+        color: var(--accent);
+        background: #302919;
+      }
+      .trace-steps button[aria-current="step"]::after {
+        content: "";
+        position: absolute;
+        inset: auto 0.26rem 0.12rem;
+        height: 2px;
+        background: var(--accent);
+        transform: scaleX(var(--travel, 0));
+        transform-origin: left;
+      }
+      .trace-step-arrows {
+        display: flex;
+        gap: 0.25rem;
+      }
+      .trace-step-arrows button {
+        display: grid;
+        place-items: center;
+        width: 2rem;
+      }
+      .trace-step-arrows button:disabled {
+        color: #7c7565;
+      }
+      .trace-step-arrows svg {
+        width: 0.9rem;
+        height: 0.9rem;
+      }
+
+      .inspector {
+        min-width: 0;
+        padding: 1.1rem 1.15rem 1rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+      }
+      .inspector .rail-label {
+        color: var(--accent);
+      }
+      #phase-title {
+        font-size: clamp(1.35rem, 2vw, 1.8rem);
+        line-height: 1.1;
+        font-weight: 650;
+        letter-spacing: -0.04em;
+        text-wrap: balance;
+        margin-bottom: 0.42rem;
+      }
+      #phase-description {
+        color: var(--dim);
+        font-size: 0.875rem;
+        line-height: 1.52;
+      }
+      #phase-description code {
+        font-size: 0.8rem;
+        color: var(--text);
+      }
+      #phase-detail {
+        min-width: 0;
+      }
+      #phase-detail:empty {
+        display: none;
+      }
+      .source-list {
+        display: grid;
+        gap: 0.4rem;
+      }
+      .source-list p {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        padding: 0.55rem 0.65rem;
+        background: #282720;
+        border-radius: 0.35rem;
+      }
+      .source-list svg {
+        color: var(--accent);
+        flex: none;
+        width: 1rem;
+        height: 1rem;
+      }
+      .source-list p > span {
+        min-width: 0;
+      }
+      .source-list strong {
+        font-size: 0.83rem;
+        font-weight: 600;
+        display: block;
+        line-height: 1.25;
+      }
+      .source-list small {
+        color: var(--muted);
+        font: 0.7rem/1.4 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .script-link {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 0.1rem 0.55rem;
+        padding-top: 0.55rem;
+        margin-top: auto;
+        border-top: 1px solid var(--soft-line);
+        text-decoration: none;
+      }
+      .script-link span {
+        color: var(--muted);
+        font-size: 0.75rem;
+      }
+      .script-link code {
+        color: var(--accent);
+        font-size: 0.7rem;
+      }
+      .script-link:hover code {
+        text-decoration: underline;
+      }
+
+      .transport {
+        display: flex;
+        align-items: center;
+        min-height: 3.7rem;
+        padding: 0.4rem 0.75rem;
+        gap: 1rem;
+        border-bottom: 1px solid var(--line);
+      }
+      .play-button {
+        border: 1px solid transparent;
+        border-radius: 0.35rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 2.75rem;
+        gap: 0.35rem;
+        padding: 0.4rem 0.8rem;
+        color: var(--accent-ink);
+        background: var(--accent);
+        font-size: 0.875rem;
+        font-weight: 700;
+        white-space: nowrap;
+        transition: background 0.25s var(--ease);
+      }
+      .play-button:hover {
+        background: #ffe791;
+      }
+      .play-button svg,
+      .transport-steps svg {
+        width: 1rem;
+        height: 1rem;
+      }
+      .transport-steps {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+      }
+      .progress {
+        margin-right: 0.35rem;
+        color: var(--dim);
+        font: 0.75rem/1.3 var(--mono);
+        white-space: nowrap;
+      }
+      .transport-steps button {
+        display: grid;
+        place-items: center;
+        width: 2.75rem;
+        height: 2.75rem;
+        border: 1px solid var(--line);
+        background: #24231e;
+        border-radius: 0.35rem;
+        color: var(--text);
+        transition: background 0.25s var(--ease);
+      }
+      .transport-steps button:hover:enabled {
+        background: #383229;
+      }
+      .transport-steps button:disabled {
+        color: #746d5d;
+        background: transparent;
+      }
+      .noscript {
+        padding: 0.8rem;
+        color: var(--dim);
+      }
+
+      .control-label {
+        margin-bottom: 0.38rem;
+        color: var(--dim);
+        font-size: 0.78rem;
+      }
+      .segment {
+        display: grid;
+        grid-auto-columns: 1fr;
+        grid-auto-flow: column;
+        gap: 0.28rem;
+        margin-bottom: 0.58rem;
+      }
+      .segment button {
+        background: #282720;
+        color: var(--dim);
+        min-width: 0;
+        min-height: 2.65rem;
+        padding: 0.25rem 0.28rem;
+        font-size: 0.76rem;
+        line-height: 1.1;
+        border: 1px solid var(--line);
+        border-radius: 0.35rem;
+        transition:
+          color 0.25s var(--ease),
+          background 0.25s var(--ease);
+      }
+      .segment button:hover {
+        color: var(--text);
+        background: #373225;
+      }
+      .segment button[aria-pressed="true"] {
+        background: #302919;
+        border-color: #8f7232;
+        color: var(--accent);
+      }
+      .files {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.28rem;
+        margin: 0.55rem 0;
+      }
+      #snapshot-state .files {
+        margin-bottom: 0;
+      }
+      .file-chip {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.2rem;
+        min-width: 0;
+        padding: 0.36rem 0.2rem;
+        border: 1px solid var(--line);
+        border-radius: 0.3rem;
+        color: var(--muted);
+        font: 0.68rem/1.25 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .file-chip > span:first-child {
+        display: flex;
+        align-items: center;
+        gap: 0.22rem;
+      }
+      .file-chip small {
+        font: 0.59rem/1.2 var(--mono);
+      }
+      .file-chip svg {
+        width: 0.78rem;
+        height: 0.78rem;
+        flex: none;
+      }
+      .file-chip[data-state="read"],
+      .file-chip[data-state="visible"] {
+        color: var(--green);
+        background: #28372e;
+        border-color: #506b59;
+      }
+      .file-chip[data-state="planned"],
+      .file-chip[data-state="opened"],
+      .file-chip[data-state="staged"] {
+        color: var(--accent);
+        background: #302919;
+        border-style: dashed;
+        border-color: #8f7232;
+      }
+      .metric {
+        color: var(--dim);
+        font-size: 0.82rem;
+        line-height: 1.35;
+      }
+      .metric strong {
+        color: var(--text);
+      }
+      .code-block {
+        margin: 0;
+        color: var(--text);
+        font: 0.72rem/1.43 var(--mono);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .sample-note {
+        margin-top: 0.5rem;
+        color: var(--dim);
+        font-size: 0.8rem;
+        line-height: 1.4;
+      }
+      #catalog-choice {
+        width: 100%;
+        min-height: 2.65rem;
+        padding: 0.3rem 0.45rem;
+        border: 1px solid var(--line);
+        border-radius: 0.35rem;
+        color: var(--text);
+        background: #282720;
+        font: 0.75rem/1.4 var(--mono);
+      }
+      .trace-inspector {
+        display: grid;
+        min-width: 0;
+        gap: 0.32rem;
+        align-content: start;
+        padding: 0.62rem 0.65rem 0.7rem;
+        background: #191918;
+        border: 1px solid var(--soft-line);
+        border-radius: 0.4rem;
+      }
+      .trace-inspector h3 {
+        font-size: 0.8rem;
+        font-weight: 650;
+        color: var(--text);
+        overflow-wrap: anywhere;
+      }
+      .trace-inspector h3 code {
+        color: var(--purple);
+        font-size: 0.73rem;
+      }
+      .trace-inspector .code-block {
+        padding-top: 0.2rem;
+      }
+      .trace-inspector .sample-note {
+        margin: 0;
+        font-size: 0.75rem;
+      }
+      .trace-fields {
+        font: 0.7rem/1.35 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      .trace-fields > div {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        gap: 0.35rem;
+        padding-block: 0.15rem;
+        border-top: 1px solid var(--soft-line);
+      }
+      .trace-fields > .trace-path {
+        display: block;
+      }
+      .trace-fields dt {
+        color: var(--dim);
+      }
+      .trace-fields dd {
+        color: var(--purple);
+      }
+
+      @media (min-width: 68rem) and (max-height: 50rem) {
+        .architecture-page {
+          padding-bottom: 0.875rem;
+        }
+        .intro {
+          padding-block: 0.875rem 0.75rem;
+        }
+        h1 {
+          font-size: 3.5rem;
+        }
+        .map {
+          min-height: 17.5rem;
+        }
+        .flow-status {
+          min-height: 5.75rem;
+        }
+      }
+
+      @media (max-width: 68rem) {
+        .workspace {
+          grid-template-columns: minmax(20rem, 1.35fr) minmax(17rem, 1fr);
+        }
+        .rail {
+          grid-column: 1 / -1;
+          border-bottom: 1px solid var(--line);
+          padding: 0.65rem 0.7rem;
+        }
+        .rail > .rail-label {
+          padding-block: 0 0.4rem;
+        }
+        .phases {
+          grid-template-columns: repeat(6, 1fr);
+        }
+        .phases button {
+          gap: 0.4rem;
+        }
+        .diagram {
+          border-left: 0;
+        }
+      }
+
+      @media (max-width: 47rem) {
+        .project-context {
+          font-size: 0.65rem;
+          gap: 0.35rem;
+        }
+        .intro {
+          display: block;
+          padding-bottom: 1.25rem;
+        }
+        .dataset {
+          margin-top: 0.9rem;
+          padding: 0 0 0 0.6rem;
+          display: flex;
+          align-items: baseline;
+          gap: 0.45rem;
+          flex-wrap: wrap;
+        }
+        .dataset strong {
+          font-size: 1.1rem;
+        }
+        .dataset span {
+          font-size: 0.77rem;
+        }
+        .workspace {
+          display: block;
+        }
+        .rail {
+          padding-inline: 0.48rem;
+        }
+        .phases {
+          grid-template-columns: repeat(3, 1fr);
+          gap: 0.23rem;
+        }
+        .phases button {
+          min-height: 2.75rem;
+          gap: 0.3rem;
+          padding: 0.3rem 0.35rem;
+          font-size: 0.74rem;
+        }
+        .phase-index {
+          font-size: 0.67rem;
+        }
+        .diagram {
+          border-inline: 0;
+          border-bottom: 1px solid var(--line);
+        }
+        .diagram-bar {
+          padding: 0.7rem 0.8rem;
+        }
+        .map {
+          min-height: 17rem;
+        }
+        .node {
+          width: 28%;
+          padding: 0.45rem 0.33rem;
+          min-height: 5.5rem;
+        }
+        .node strong {
+          font-size: 0.86rem;
+        }
+        .node-path {
+          font-size: 0.62rem;
+        }
+        .node-role {
+          font-size: 0.59rem;
+        }
+        .node-icon {
+          width: 1.35rem;
+          height: 1.35rem;
+        }
+        .node-icon svg {
+          width: 0.88rem;
+          height: 0.88rem;
+        }
+        .wire-note {
+          font-size: 0.57rem;
+        }
+        .trace-payload {
+          font-size: 0.67rem;
+          min-height: 2rem;
+          padding: 0.22rem 0.37rem;
+          gap: 0.29rem;
+        }
+        .payload-kind {
+          font-size: 0.49rem;
+        }
+        .flow-status {
+          min-height: 5.7rem;
+          padding: 0.55rem 0.8rem;
+        }
+        .trace-navigation {
+          padding-inline: 0.45rem;
+          gap: 0.34rem;
+        }
+        .trace-steps li {
+          flex-basis: 3.55rem;
+        }
+        .trace-step-arrows button {
+          width: 1.75rem;
+        }
+        .inspector {
+          padding: 1rem 0.85rem;
+        }
+        .transport {
+          gap: 0.25rem;
+          padding: 0.4rem 0.5rem;
+        }
+      }
+
+      @media (max-width: 23rem) {
+        .brand {
+          font-size: 0.86rem;
+        }
+        .brand-icon {
+          width: 1.55rem;
+          height: 1.55rem;
+        }
+        .brand-icon svg {
+          width: 0.92rem;
+          height: 0.92rem;
+        }
+        .transport-steps {
+          gap: 0.18rem;
+        }
+        .progress {
+          margin-right: 0.1rem;
+        }
+        .node-catalog,
+        .node-storage {
+          width: 34%;
+        }
+      }
+
+      @media (prefers-reduced-motion: no-preference) {
+        .intro h1 {
+          animation: arrive 0.65s var(--ease) both;
+        }
+        @keyframes arrive {
+          from {
+            opacity: 0;
+            transform: translateY(0.45rem);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#architecture">Skip to the architecture</a>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-lake" viewBox="0 0 24 24">
+        <path d="m3 8 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5M3 18l9 5 9-5" />
+      </symbol>
+      <symbol id="i-source" viewBox="0 0 24 24">
+        <path d="M5 4h14v15H5zM8 8h8m-8 4h8m-8 4h5M8 22h8" />
+      </symbol>
+      <symbol id="i-compute" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="12" fill="#151515" stroke="none" />
+        <circle cx="10" cy="11" r="5.1" fill="#fff000" stroke="none" />
+        <path
+          d="M14.4 10.9h5a.8.8 0 0 1 0 1.6h-5Z"
+          fill="#fff000"
+          stroke="none"
+        />
+      </symbol>
+      <symbol id="i-python" viewBox="0 0 24 24">
+        <path d="m8 6-5 6 5 6m8-12 5 6-5 6m-2-14-4 16" />
+      </symbol>
+      <symbol id="i-catalog" viewBox="0 0 24 24">
+        <path d="M5 19c0-6 4-13 13-17 2 5-2 11-7 13l-5 1m7-7-6 8-2 4" />
+        <path d="M10 5H4v16h13v-6" />
+      </symbol>
+      <symbol id="i-storage" viewBox="0 0 24 24">
+        <path d="M4 4h6v16H4zM10 4h10v6H10zm0 10h10v6H10z" />
+      </symbol>
+      <symbol id="i-result" viewBox="0 0 24 24">
+        <path d="M4 4h16v16H4zM4 9h16m-9 0v11m-7-5h16" />
+      </symbol>
+      <symbol id="i-play" viewBox="0 0 24 24">
+        <path d="m8 5 12 7-12 7z" fill="currentColor" stroke="none" />
+      </symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24">
+        <path d="M8 5v14m8-14v14" stroke-width="3" />
+      </symbol>
+      <symbol id="i-left" viewBox="0 0 24 24">
+        <path d="m14 5-7 7 7 7" />
+      </symbol>
+      <symbol id="i-right" viewBox="0 0 24 24">
+        <path d="m10 5 7 7-7 7" />
+      </symbol>
+      <symbol id="i-file" viewBox="0 0 24 24">
+        <path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 5h6m-6 4h6" />
+      </symbol>
+    </svg>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <span class="brand"
+          ><span class="brand-icon"
+            ><svg aria-hidden="true"><use href="#i-lake" /></svg></span
+          >DuckLake Local</span
+        >
+        <span class="project-context">NYC TLC <span></span> Q1 2024</span>
+      </div>
+    </header>
+
+    <main class="wrap architecture-page">
+      <section class="intro" aria-labelledby="title">
+        <div>
+          <p class="kicker">Local lakehouse architecture</p>
+          <h1 id="title">Follow the data.</h1>
+          <p class="intro-copy">
+            DuckDB runs SQL on NYC taxi trips. SQLite tracks the files and
+            Parquet stores the rows.
+          </p>
+        </div>
+        <div class="dataset">
+          <strong>9,554,722</strong><span>trips across three months</span>
+        </div>
+      </section>
+
+      <section
+        id="architecture"
+        class="explorer"
+        aria-label="Interactive architecture"
+        tabindex="-1"
+      >
+        <div class="transport" aria-label="Walkthrough controls">
+          <button
+            class="play-button"
+            id="play"
+            type="button"
+            aria-pressed="false"
+          >
+            <svg aria-hidden="true"><use id="play-icon" href="#i-play" /></svg
+            ><span id="play-label">Play phase</span>
+          </button>
+          <div class="transport-steps">
+            <span id="progress" class="progress" aria-hidden="true"
+              >01 / 06</span
+            >
+            <button
+              type="button"
+              id="previous"
+              aria-label="Previous phase"
+              disabled
+            >
+              <svg aria-hidden="true"><use href="#i-left" /></svg>
+            </button>
+            <button type="button" id="next" aria-label="Next phase">
+              <svg aria-hidden="true"><use href="#i-right" /></svg>
+            </button>
+          </div>
+        </div>
+        <div class="workspace">
+          <nav id="phase-nav" class="rail" aria-label="Walkthrough phases">
+            <p class="rail-label">Pipeline phases</p>
+            <ol class="phases">
+              <li>
+                <button type="button" data-phase="source" aria-pressed="true">
+                  <span class="phase-index">01</span><span>Source files</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" data-phase="define" aria-pressed="false">
+                  <span class="phase-index">02</span
+                  ><span>Define the lake</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" data-phase="ingest" aria-pressed="false">
+                  <span class="phase-index">03</span><span>Write Parquet</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" data-phase="catalog" aria-pressed="false">
+                  <span class="phase-index">04</span
+                  ><span>Inspect metadata</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" data-phase="query" aria-pressed="false">
+                  <span class="phase-index">05</span><span>Run a query</span>
+                </button>
+              </li>
+              <li>
+                <button type="button" data-phase="python" aria-pressed="false">
+                  <span class="phase-index">06</span
+                  ><span>Read with Python</span>
+                </button>
+              </li>
+            </ol>
+          </nav>
+
+          <figure
+            class="diagram"
+            aria-label="Data flows between source files, compute, catalog, storage and results"
+          >
+            <div class="diagram-bar">
+              <span>Architecture map</span>
+              <span class="diagram-key" id="trace-position">Operations</span>
+            </div>
+            <div id="map" class="map">
+              <svg id="wires" class="wires" aria-hidden="true">
+                <defs>
+                  <marker
+                    id="arrow-muted"
+                    markerWidth="7"
+                    markerHeight="7"
+                    refX="6"
+                    refY="3.5"
+                    orient="auto"
+                  >
+                    <path
+                      d="M1 1 6 3.5 1 6"
+                      fill="none"
+                      stroke="#827e72"
+                      stroke-width="1.2"
+                    />
+                  </marker>
+                  <marker
+                    id="arrow-active"
+                    markerWidth="7"
+                    markerHeight="7"
+                    refX="6"
+                    refY="3.5"
+                    orient="auto"
+                  >
+                    <path
+                      d="M1 1 6 3.5 1 6"
+                      fill="none"
+                      stroke="#f8d76b"
+                      stroke-width="1.2"
+                    />
+                  </marker>
+                </defs>
+                <path
+                  data-wire="download"
+                  marker-end="url(#arrow-muted)"
+                  hidden
+                />
+                <path data-wire="source" marker-end="url(#arrow-muted)" />
+                <path data-wire="result" marker-end="url(#arrow-muted)" />
+                <path data-wire="catalog" marker-end="url(#arrow-muted)" />
+                <path data-wire="storage" marker-end="url(#arrow-muted)" />
+                <path id="wire-progress" hidden />
+              </svg>
+              <button
+                type="button"
+                class="node node-source is-active"
+                data-node="source"
+                aria-label="Source files. Inspect download phase"
+              >
+                <span class="node-icon"
+                  ><svg aria-hidden="true">
+                    <use id="source-icon" href="#i-source" /></svg
+                ></span>
+                <span class="node-role" id="source-role">Input · raw/</span
+                ><strong id="source-name">NYC TLC</strong
+                ><span class="node-path" id="source-path">Parquet + CSV</span>
+              </button>
+              <button
+                type="button"
+                class="node node-engine"
+                data-node="engine"
+                aria-label="Compute. Inspect lake setup"
+              >
+                <span class="node-icon"
+                  ><svg aria-hidden="true">
+                    <use id="engine-icon" href="#i-compute" /></svg
+                ></span>
+                <span class="node-role">Compute</span
+                ><strong id="engine-name">DuckDB</strong
+                ><span class="node-path" id="engine-detail"
+                  >DuckLake extension</span
+                >
+              </button>
+              <button
+                type="button"
+                class="node node-result"
+                data-node="result"
+                aria-label="Query results. Inspect the read path"
+              >
+                <span class="node-icon"
+                  ><svg aria-hidden="true"><use href="#i-result" /></svg
+                ></span>
+                <span class="node-role">Output</span><strong>Results</strong
+                ><span class="node-path">Counts &amp; aggregates</span>
+              </button>
+              <button
+                type="button"
+                class="node node-catalog"
+                data-node="catalog"
+                aria-label="SQLite catalog. Inspect metadata"
+              >
+                <span class="node-icon"
+                  ><svg aria-hidden="true"><use href="#i-catalog" /></svg
+                ></span>
+                <span class="node-role">Catalog</span><strong>SQLite</strong
+                ><span class="node-path">catalog.sqlite</span>
+              </button>
+              <button
+                type="button"
+                class="node node-storage"
+                data-node="storage"
+                aria-label="Parquet storage. Inspect snapshots"
+              >
+                <span class="node-icon"
+                  ><svg aria-hidden="true"><use href="#i-storage" /></svg
+                ></span>
+                <span class="node-role">Storage</span><strong>Parquet</strong
+                ><span class="node-path">data/main/</span>
+              </button>
+              <span class="wire-note download-note" id="download-route"
+                >Download</span
+              >
+              <span class="wire-note catalog-note" id="catalog-route"
+                >Catalog lookup</span
+              >
+              <span class="wire-note storage-note" id="storage-route"
+                >File I/O</span
+              >
+              <div
+                id="trace-payload"
+                class="trace-payload"
+                aria-hidden="true"
+                hidden
+              >
+                <span class="payload-led"></span
+                ><span
+                  ><span id="payload-kind" class="payload-kind"></span
+                  ><strong id="payload-label"></strong
+                ></span>
+              </div>
+            </div>
+            <figcaption
+              id="flow-status"
+              class="flow-status"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <span id="trace-route" class="trace-route">NYC TLC → raw/</span>
+              <strong id="trace-title">Download the source files</strong>
+              <span id="flow-copy"
+                >NYC TLC publishes one Parquet file per month.</span
+              >
+            </figcaption>
+            <div class="trace-navigation">
+              <ol
+                id="trace-steps"
+                class="trace-steps"
+                aria-label="Operations in this phase"
+              ></ol>
+              <div class="trace-step-arrows">
+                <button
+                  type="button"
+                  id="previous-step"
+                  aria-label="Previous operation"
+                >
+                  <svg aria-hidden="true"><use href="#i-left" /></svg>
+                </button>
+                <button
+                  type="button"
+                  id="next-step"
+                  aria-label="Next operation"
+                >
+                  <svg aria-hidden="true"><use href="#i-right" /></svg>
+                </button>
+              </div>
+            </div>
+          </figure>
+
+          <section class="inspector" aria-labelledby="phase-title">
+            <p class="rail-label" id="phase-position">Phase 1 of 6</p>
+            <div id="phase-copy" aria-live="polite">
+              <h2 id="phase-title">Start with raw files</h2>
+              <p id="phase-description">
+                Download three months of NYC taxi trips and a zone lookup into
+                <code>raw/</code>.
+              </p>
+            </div>
+            <div id="phase-detail">
+              <div class="source-list">
+                <p>
+                  <svg aria-hidden="true"><use href="#i-file" /></svg
+                  ><span
+                    ><strong>3 trip files</strong
+                    ><small>yellow_tripdata_2024-MM.parquet</small></span
+                  >
+                </p>
+                <p>
+                  <svg aria-hidden="true"><use href="#i-file" /></svg
+                  ><span
+                    ><strong>1 zone lookup</strong
+                    ><small>taxi_zone_lookup.csv</small></span
+                  >
+                </p>
+              </div>
+            </div>
+            <div
+              id="trace-inspector"
+              class="trace-inspector"
+              aria-label="Data in this operation"
+            ></div>
+            <a
+              class="script-link"
+              id="script-link"
+              href="../sql/00_download_data.sh"
+              ><span>Project script</span><code>00_download_data.sh</code></a
+            >
+          </section>
+        </div>
+        <noscript
+          ><p class="noscript">
+            Enable JavaScript to explore the six phases.
+          </p></noscript
+        >
+      </section>
+    </main>
+
+    <script>
+      "use strict";
+
+      const $ = (selector) => document.querySelector(selector);
+      const $$ = (selector) => [...document.querySelectorAll(selector)];
+      const number = new Intl.NumberFormat("en-US");
+
+      const months = [
+        {
+          label: "Jan",
+          name: "January",
+          snapshot: 4,
+          rows: 2964606,
+          bytes: 57387760,
+          file: "01a2afe2-0429-7098-ac3c-9e9beb08de89",
+        },
+        {
+          label: "Feb",
+          name: "February",
+          snapshot: 5,
+          rows: 3007511,
+          bytes: 58047587,
+          file: "01a2afe2-05cf-7725-ae40-50960db9c45c",
+        },
+        {
+          label: "Mar",
+          name: "March",
+          snapshot: 6,
+          rows: 3582605,
+          bytes: 69076350,
+          file: "01a2afe2-0768-70f3-a41b-2cbdd8961f31",
+        },
+      ];
+
+      const phases = [
+        {
+          id: "source",
+          title: "Start with raw files",
+          description:
+            "Download three months of NYC taxi trips and a zone lookup into <code>raw/</code>.",
+          script: "00_download_data.sh",
+        },
+        {
+          id: "define",
+          title: "Give the lake a schema",
+          description:
+            "DuckDB attaches the SQLite catalog, loads 265 taxi zones, and partitions <code>trips</code> by year and month.",
+          script: "01_build_lake.sql",
+        },
+        {
+          id: "ingest",
+          title: "Write monthly Parquet files",
+          description:
+            "Each month gets a Parquet file. A SQLite snapshot makes the file visible.",
+          script: "02_load_months.sql",
+        },
+        {
+          id: "catalog",
+          title: "Read the catalog tables",
+          description:
+            "Open <code>catalog.sqlite</code> in read-only mode to see file paths, partitions, statistics, and schema history.",
+          script: "03_inspect_catalog.sql",
+        },
+        {
+          id: "query",
+          title: "Open only the files needed",
+          description:
+            "Choose a query to see how DuckDB uses SQLite to decide which Parquet files to read.",
+          script: "04_queries.sql",
+        },
+        {
+          id: "python",
+          title: "Read the same files with Python",
+          description:
+            "Python gets the current file paths from SQLite. Polars reads those Parquet files to calculate monthly fares and tips.",
+          script: "05_read_without_duckdb.py",
+        },
+      ];
+
+      const queries = {
+        count: {
+          label: "All trips",
+          sql: "SELECT count(*) FROM trips",
+          reads: [],
+          detail:
+            "The catalog already has the row counts. DuckDB adds them without opening a trip Parquet file.",
+          result: "9,554,722",
+        },
+        march: {
+          label: "March only",
+          sql: "SELECT count(*) FROM trips\nWHERE pickup_month = 3",
+          reads: [2],
+          detail: "The month partition excludes January and February.",
+          result: "3,582,605",
+        },
+        passengers: {
+          label: "4 passengers",
+          sql: "SELECT count(*) FROM trips\nWHERE passengers = 4",
+          reads: [0, 1, 2],
+          detail:
+            "Every file's passenger range is 0 to 9, so all three remain in the scan.",
+          result: null,
+        },
+      };
+
+      const catalog = {
+        files: {
+          table: "ducklake_data_file",
+          note: "One entry per data file, with its table, path and snapshot lifetime.",
+          fields: [
+            ["data_file_id", "3"],
+            ["table_id", "2"],
+            ["record_count", "3,582,605"],
+            ["begin_snapshot", "6"],
+            ["end_snapshot", "NULL"],
+            [
+              "path",
+              "pickup_year=2024/pickup_month=3/ducklake-01a2afe2-0768-70f3-a41b-2cbdd8961f31.parquet",
+            ],
+          ],
+        },
+        partitions: {
+          table: "ducklake_file_partition_value",
+          note: "Two catalog rows map the March file to its year and month partition keys.",
+          fields: [
+            ["data_file_id", "3"],
+            ["index 0 · pickup_year", "2024"],
+            ["index 1 · pickup_month", "3"],
+          ],
+        },
+        stats: {
+          table: "ducklake_file_column_stats",
+          note: "Example column bounds for passengers in the March file. DuckLake uses bounds like these when it plans scans.",
+          fields: [
+            ["data_file_id", "3"],
+            ["column", "passengers"],
+            ["min_value", "0"],
+            ["max_value", "9"],
+          ],
+        },
+        columns: {
+          table: "ducklake_column",
+          note: "Snapshot versioning applies to the table schema as well as the files.",
+          fields: [
+            ["table_id", "2"],
+            ["column_name", "pickup_at"],
+            ["column_type", "timestamp"],
+            ["begin_snapshot", "2"],
+            ["end_snapshot", "NULL"],
+          ],
+        },
+        snapshots: {
+          table: "ducklake_snapshot",
+          note: "Snapshot 6 is the commit that makes the March trip file visible.",
+          fields: [
+            ["snapshot_id", "6"],
+            ["schema_version", "3"],
+          ],
+        },
+      };
+
+      const sourceDetail = $("#phase-detail").innerHTML;
+      const reduceMotion = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      );
+      const nodes = Object.fromEntries(
+        $$("[data-node]").map((node) => [node.dataset.node, node]),
+      );
+      const wires = Object.fromEntries(
+        $$("[data-wire]").map((wire) => [wire.dataset.wire, wire]),
+      );
+      const nodePhases = {
+        source: "source",
+        engine: "define",
+        catalog: "catalog",
+        storage: "ingest",
+        result: "query",
+      };
+      const stepDuration = 2700;
+      const flightDuration = 1450;
+      let phaseIndex = phases.findIndex(({ id }) => id === "query");
+      let snapshot = 6;
+      let query = "march";
+      let catalogView = "files";
+      let timeline = [];
+      let stepIndex = 0;
+      let playing = false;
+      let paused = false;
+      let finished = false;
+      let frame = 0;
+      let elapsed = 0;
+      let lastFrame = null;
+      let activePath = null;
+      let activeLength = 0;
+      let senderAnchor;
+      let receiverAnchor;
+
+      function choiceButtons(items, key, current) {
+        return items
+          .map(
+            ({ value, label }) =>
+              '<button type="button" data-' +
+              key +
+              '="' +
+              value +
+              '" aria-pressed="' +
+              (value === current) +
+              '">' +
+              label +
+              "</button>",
+          )
+          .join("");
+      }
+
+      function fileChips(states) {
+        const labels = {
+          candidate: "a candidate",
+          planned: "selected",
+          opened: "open",
+          read: "read",
+          skipped: "skipped",
+          visible: "visible",
+          staged: "written, pending commit",
+          pending: "not written",
+        };
+        const display = {
+          candidate: "Candidate",
+          planned: "Selected",
+          opened: "Opened",
+          read: "Scanned",
+          skipped: "Skipped",
+          visible: "Visible",
+          staged: "Written",
+          pending: "Not written",
+        };
+        return (
+          '<div class="files" aria-label="Trip Parquet files">' +
+          months
+            .map((month, index) => {
+              const state = states[index];
+              return (
+                '<span class="file-chip" data-file="' +
+                month.label +
+                '" data-state="' +
+                state +
+                '" title="' +
+                month.name +
+                " is " +
+                labels[state] +
+                '"><span><svg aria-hidden="true"><use href="#i-file"/></svg>' +
+                month.label +
+                '</span><small aria-hidden="true">' +
+                display[state] +
+                '</small><span class="visually-hidden"> ' +
+                labels[state] +
+                "</span></span>"
+              );
+            })
+            .join("") +
+          "</div>"
+        );
+      }
+
+      function snapshotDetail() {
+        const choices = [
+          { value: 3, label: "Empty" },
+          ...months.map((month) => ({
+            value: month.snapshot,
+            label: month.label,
+          })),
+        ];
+        return (
+          '<p class="control-label" id="snapshot-label">Choose a snapshot</p>' +
+          '<div id="snapshot-choice" class="segment" role="group" aria-labelledby="snapshot-label">' +
+          choiceButtons(choices, "snapshot", snapshot) +
+          "</div>" +
+          '<div id="snapshot-state"></div>'
+        );
+      }
+
+      function queryDetail() {
+        const example = queries[query];
+        const choices = Object.entries(queries).map(([value, row]) => ({
+          value,
+          label: row.label,
+        }));
+        return (
+          '<div id="query-choice" class="segment" role="group" aria-label="Recorded query examples">' +
+          choiceButtons(choices, "query", query) +
+          "</div>" +
+          '<div id="query-files"></div>' +
+          '<p class="metric"><strong id="file-count">' +
+          example.reads.length +
+          " / 3</strong> trip files needed</p>"
+        );
+      }
+
+      function renderFileState() {
+        if ($("#query-files")) {
+          $("#query-files").innerHTML = fileChips(
+            months.map((_, index) => {
+              if (stepIndex < 2) return "candidate";
+              if (!queries[query].reads.includes(index)) return "skipped";
+              if (stepIndex === 2) return "planned";
+              if (stepIndex === 3) return "opened";
+              return "read";
+            }),
+          );
+        }
+
+        if ($("#snapshot-state")) {
+          const visibleSnapshot =
+            snapshot === 3 || stepIndex === 4 ? snapshot : snapshot - 1;
+          const visibleRows = months
+            .filter((month) => month.snapshot <= visibleSnapshot)
+            .reduce((sum, month) => sum + month.rows, 0);
+          $("#snapshot-state").innerHTML =
+            '<p class="metric"><strong>Visible at snapshot ' +
+            visibleSnapshot +
+            "</strong> · " +
+            number.format(visibleRows) +
+            " trips</p>" +
+            fileChips(
+              months.map((month) => {
+                if (month.snapshot <= visibleSnapshot) return "visible";
+                if (month.snapshot === snapshot && stepIndex >= 2)
+                  return "staged";
+                return "pending";
+              }),
+            );
+        }
+      }
+
+      function catalogDetail() {
+        return (
+          '<label class="control-label" for="catalog-choice">Catalog table</label>' +
+          '<select id="catalog-choice">' +
+          Object.entries(catalog)
+            .map(
+              ([name, entry]) =>
+                '<option value="' +
+                name +
+                '"' +
+                (name === catalogView ? " selected" : "") +
+                ">" +
+                entry.table +
+                "</option>",
+            )
+            .join("") +
+          "</select>"
+        );
+      }
+
+      const detailFor = {
+        source: () => sourceDetail,
+        define: () => "",
+        ingest: snapshotDetail,
+        catalog: catalogDetail,
+        query: queryDetail,
+        python: () =>
+          fileChips(["read", "read", "read"]) +
+          '<p class="metric"><strong>9,554,722</strong> rows read by Polars</p>',
+      };
+
+      function renderDetail(restoreSelector) {
+        $("#phase-detail").innerHTML = detailFor[phases[phaseIndex].id]();
+        if (restoreSelector) $(restoreSelector)?.focus({ preventScroll: true });
+      }
+
+      const escapeText = (value) =>
+        String(value).replace(
+          /[&<>]/g,
+          (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char],
+        );
+
+      function codeView(label, value) {
+        return (
+          "<h3>" +
+          escapeText(label) +
+          '</h3><pre class="code-block"><code>' +
+          escapeText(value) +
+          "</code></pre>"
+        );
+      }
+
+      function rowView(tableName, fields) {
+        const rows = fields.map(
+          ([key, value]) =>
+            "<div" +
+            (key === "path" ? ' class="trace-path"' : "") +
+            "><dt>" +
+            escapeText(key) +
+            "</dt><dd>" +
+            escapeText(value) +
+            "</dd></div>",
+        );
+        return (
+          "<h3><code>" +
+          escapeText(tableName) +
+          '</code></h3><dl class="trace-fields">' +
+          rows.join("") +
+          "</dl>"
+        );
+      }
+
+      function move(edge, from, to, payload, tone, reverse = false) {
+        return { edge, from, to, payload, tone, reverse };
+      }
+
+      function work(node, payload, tone) {
+        return { from: node, to: node, payload, tone };
+      }
+
+      function operation(label, title, description, transfer, view, note = "") {
+        return { label, title, description, ...transfer, view, note };
+      }
+
+      function tripPath(month) {
+        return (
+          "pickup_year=2024/pickup_month=" +
+          (month.snapshot - 3) +
+          "/ducklake-" +
+          month.file +
+          ".parquet"
+        );
+      }
+
+      const tripsRoot = "data/main/trips/";
+      const visibilityRule =
+        "begin_snapshot <= 6\nAND (end_snapshot IS NULL OR 6 < end_snapshot)";
+      const catalogLookup =
+        "SELECT path, record_count\nFROM ducklake_data_file\nWHERE table_id = 2 AND " +
+        visibilityRule +
+        ";";
+      const nodeNames = {
+        external: "NYC TLC",
+        source: "Raw files",
+        engine: "DuckDB",
+        catalog: "SQLite catalog",
+        storage: "Parquet",
+        result: "Results",
+      };
+
+      function sourceTrace() {
+        return [
+          operation(
+            "Trips",
+            "Download monthly trip records",
+            "The downloader copies three source Parquet files from NYC TLC into raw/.",
+            move("download", "external", "source", "3 Parquet files", "data"),
+            codeView(
+              "Staged under raw/",
+              months
+                .map(
+                  (_, index) =>
+                    "yellow_tripdata_2024-0" + (index + 1) + ".parquet",
+                )
+                .join("\n"),
+            ),
+          ),
+          operation(
+            "Zones",
+            "Download the zone lookup",
+            "The CSV maps taxi zone IDs to names and boroughs. The lake setup reads it to create the zones table.",
+            move("download", "external", "source", "Zone lookup CSV", "data"),
+            codeView("Staged under raw/", "taxi_zone_lookup.csv"),
+          ),
+        ];
+      }
+
+      function setupTrace() {
+        return [
+          operation(
+            "Attach",
+            "Attach a catalog and storage path",
+            "DuckDB uses the DuckLake extension to open the SQLite catalog and register data/ as the file location.",
+            move("catalog", "engine", "catalog", "ATTACH lake", "catalog"),
+            codeView(
+              "DuckDB SQL",
+              "ATTACH 'ducklake:sqlite:catalog.sqlite' AS lake\n (DATA_PATH 'data/', DATA_INLINING_ROW_LIMIT 0);",
+            ),
+            "With inlining disabled, DuckLake writes table rows to Parquet.",
+          ),
+          operation(
+            "Zones",
+            "Read the taxi zone CSV",
+            "DuckDB converts the zone IDs to integers and takes in 265 lookup rows.",
+            move("source", "source", "engine", "265 zone rows", "data"),
+            codeView("Input file", "raw/taxi_zone_lookup.csv"),
+          ),
+          operation(
+            "Write",
+            "Persist the zone table",
+            "DuckLake writes the typed zone rows to a Parquet file and records it in the catalog.",
+            move("storage", "engine", "storage", "Zones Parquet", "data"),
+            codeView("Storage directory", "data/main/zones/"),
+          ),
+          operation(
+            "Schema",
+            "Register the empty trips table",
+            "SQLite records the table, its columns and the year and month partition keys. The trip rows will arrive in the next phase.",
+            move("catalog", "engine", "catalog", "Schema + keys", "catalog"),
+            codeView(
+              "Partition declaration",
+              "ALTER TABLE trips\nSET PARTITIONED BY (pickup_year, pickup_month);",
+            ),
+          ),
+        ];
+      }
+
+      function writeTrace() {
+        const month = months.find((entry) => entry.snapshot === snapshot);
+        if (!month) {
+          return [
+            operation(
+              "Ready",
+              "Snapshot 3 has an empty trips table",
+              "The schema and partition keys are committed. Select Jan, Feb or Mar to trace a monthly insert.",
+              work("catalog", "Snapshot 3", "catalog"),
+              rowView("ducklake_snapshot", [
+                ["snapshot_id", 3],
+                ["schema_version", 3],
+              ]),
+            ),
+          ];
+        }
+
+        const id = snapshot - 3;
+        const tripCount = number.format(month.rows);
+        const total = months
+          .filter((entry) => entry.snapshot <= snapshot)
+          .reduce((sum, entry) => sum + entry.rows, 0);
+        const input = "raw/yellow_tripdata_2024-0" + id + ".parquet";
+        const output = tripsRoot + tripPath(month);
+
+        return [
+          operation(
+            "Read raw",
+            "Read " + month.name + " into DuckDB",
+            "The monthly INSERT starts a transaction and scans that month's original Parquet file.",
+            move(
+              "source",
+              "source",
+              "engine",
+              month.label + " raw rows",
+              "data",
+            ),
+            codeView("Input file", input),
+          ),
+          operation(
+            "Normalize",
+            "Normalize and filter in DuckDB",
+            "DuckDB renames and casts 13 fields and keeps pickups within the source month. It derives the partition year and month from the pickup time.",
+            work("engine", "13 typed columns", "sql"),
+            rowView("Source → trips", [
+              ["tpep_pickup_datetime", "pickup_at · TIMESTAMP"],
+              ["trip_distance", "miles · DOUBLE"],
+              ["total_amount", "total · DECIMAL(10,2)"],
+            ]),
+            "Rows sent to storage: " + tripCount + ".",
+          ),
+          operation(
+            "Write file",
+            "Write " + tripCount + " rows to Parquet",
+            "DuckLake writes the file into the month partition. The bytes exist on disk while the new catalog state is still pending.",
+            move(
+              "storage",
+              "engine",
+              "storage",
+              month.label + " Parquet file",
+              "data",
+            ),
+            codeView("Written file", output),
+            number.format(month.bytes) +
+              " bytes. Readers at snapshot " +
+              (snapshot - 1) +
+              " still see the previous file set.",
+          ),
+          operation(
+            "Commit",
+            "Commit the file and snapshot in SQLite",
+            "DuckLake registers the file path, row count, partition values and column statistics in the catalog transaction.",
+            move(
+              "catalog",
+              "engine",
+              "catalog",
+              "File record + S" + snapshot,
+              "catalog",
+            ),
+            rowView("ducklake_data_file", [
+              ["data_file_id", id],
+              ["table_id", 2],
+              ["record_count", month.rows],
+              ["begin_snapshot", snapshot],
+              ["end_snapshot", "NULL"],
+              ["path", tripPath(month)],
+            ]),
+            "Path relative to data/main/trips/.",
+          ),
+          operation(
+            "Publish",
+            "Snapshot " + snapshot + " makes " + month.name + " visible",
+            "Once the SQLite transaction commits, a reader pinned to the new snapshot can discover the file. An earlier snapshot still resolves the earlier files.",
+            move(
+              "catalog",
+              "catalog",
+              "engine",
+              "Snapshot " + snapshot,
+              "catalog",
+              true,
+            ),
+            rowView("ducklake_snapshot", [
+              ["snapshot_id", snapshot],
+              ["schema_version", 3],
+            ]),
+            number.format(total) +
+              " trips across " +
+              id +
+              (id === 1 ? " file are" : " files are") +
+              " now visible.",
+          ),
+        ];
+      }
+
+      function readTrace() {
+        const example = queries[query];
+        const reads = example.reads.length;
+        const retained = query === "march" ? months[2] : null;
+        const returned = retained
+          ? tripPath(retained)
+          : months.map(tripPath).join("\n");
+        const response = reads
+          ? reads + (reads === 1 ? " matching file" : " matching files")
+          : "Catalog row counts";
+        const record =
+          query === "count"
+            ? rowView(
+                "ducklake_data_file",
+                months.map((month, index) => [
+                  "file " + (index + 1) + " record_count",
+                  month.rows,
+                ]),
+              )
+            : retained
+              ? rowView("ducklake_data_file", [
+                  ["data_file_id", 3],
+                  ["begin_snapshot", 6],
+                  ["end_snapshot", "NULL"],
+                  ["record_count", retained.rows],
+                  ["path", tripPath(retained)],
+                ])
+              : rowView(
+                  "ducklake_file_column_stats",
+                  months.map((month) => [
+                    month.name + " · passengers",
+                    "min 0 · max 9",
+                  ]),
+                );
+
+        const steps = [
+          operation(
+            "Submit",
+            "Submit SQL to DuckDB",
+            "The SQL client sends the statement to the local DuckDB process. DuckDB recognizes trips as a DuckLake table and starts planning the query.",
+            move("source", "source", "engine", "SQL query", "sql"),
+            codeView("Client statement", example.sql + ";"),
+          ),
+          operation(
+            "Look up",
+            "Look up trips in the SQLite catalog",
+            "The DuckLake extension requests file metadata for trips at snapshot 6. The visibility filter excludes files outside that snapshot.",
+            move(
+              "catalog",
+              "engine",
+              "catalog",
+              "trips @ snapshot 6",
+              "catalog",
+            ),
+            codeView("Simplified catalog lookup", catalogLookup),
+            "SQLite receives a metadata lookup. DuckDB runs the client's SQL.",
+          ),
+          operation(
+            "Prune",
+            reads
+              ? "Build the file scan from catalog metadata"
+              : "Get row counts from SQLite",
+            example.detail,
+            move("catalog", "catalog", "engine", response, "catalog", true),
+            record,
+            retained
+              ? "Actual March entry. The catalog also records pickup_month = 3 for this file."
+              : "Record and statistic values come from the local catalog.",
+          ),
+        ];
+
+        if (reads) {
+          steps.push(
+            operation(
+              "Open",
+              reads === 1
+                ? "Open the March Parquet file"
+                : "Open all three trip files",
+              retained
+                ? "DuckDB uses the month recorded in SQLite to skip the January and February files."
+                : "DuckDB opens all three files because each could contain trips with four passengers.",
+              move(
+                "storage",
+                "engine",
+                "storage",
+                reads === 1 ? "Open March file" : "Open 3 files",
+                "data",
+              ),
+              codeView(
+                reads === 1
+                  ? "Path on disk"
+                  : "Paths relative to data/main/trips/",
+                retained ? tripsRoot + returned : returned,
+              ),
+            ),
+            operation(
+              "Scan",
+              "Read from the selected file set",
+              retained
+                ? "The scanned March partition contributes 3,582,605 rows to COUNT(*). The month key already applied to the entire file."
+                : "DuckDB needs the passengers column to test the filter against rows in each of the three files.",
+              move(
+                "storage",
+                "storage",
+                "engine",
+                retained ? "March scan" : "passengers column",
+                "data",
+                true,
+              ),
+              codeView(
+                "Records in the scanned file set",
+                retained ? "3,582,605" : "9,554,722 before filtering",
+              ),
+            ),
+          );
+        }
+
+        steps.push(
+          operation(
+            "Count",
+            "Finish the count in DuckDB",
+            reads
+              ? "DuckDB returns a single count. The result includes only rows that match the query."
+              : "The optimizer can answer this count from the catalog row counts. The plan contains no trip file scan.",
+            work("engine", "COUNT(*)", "sql"),
+            codeView("Count", example.result || "COUNT(*) over matching rows"),
+          ),
+          operation(
+            "Return",
+            "Return one result row",
+            "DuckDB sends the count back to the SQL client.",
+            move(
+              "result",
+              "engine",
+              "result",
+              example.result || "1 result row",
+              "sql",
+            ),
+            rowView("SQL result", [
+              [
+                "count_star()",
+                example.result || "Count of rows with passengers = 4",
+              ],
+            ]),
+          ),
+        );
+
+        return steps;
+      }
+
+      function inspectTrace() {
+        const entry = catalog[catalogView];
+        return [
+          operation(
+            "Request",
+            "Open the catalog in read-only mode",
+            "The inspection script connects to the SQLite file and requests the selected metadata table.",
+            move("catalog", "engine", "catalog", "SELECT metadata", "catalog"),
+            codeView("Inspection target", "catalog.sqlite\n" + entry.table),
+          ),
+          operation(
+            "Inspect",
+            "Read a catalog record",
+            "Choose a catalog table to see the metadata SQLite returns.",
+            move(
+              "catalog",
+              "catalog",
+              "engine",
+              "Metadata records",
+              "catalog",
+              true,
+            ),
+            rowView(entry.table, entry.fields),
+            entry.note,
+          ),
+        ];
+      }
+
+      function pythonTrace() {
+        return [
+          operation(
+            "Resolve",
+            "Resolve the active trip file paths",
+            "Python uses sqlite3 to read the latest snapshot and find the Parquet files visible in it.",
+            move(
+              "catalog",
+              "engine",
+              "catalog",
+              "Active file lookup",
+              "catalog",
+            ),
+            codeView("Visibility at snapshot 6", visibilityRule),
+          ),
+          operation(
+            "Paths",
+            "Receive three file paths from SQLite",
+            "The script combines each catalog path with the trips storage directory and checks that the file exists.",
+            move(
+              "catalog",
+              "catalog",
+              "engine",
+              "3 file paths",
+              "catalog",
+              true,
+            ),
+            codeView("Catalog paths", months.map(tripPath).join("\n")),
+          ),
+          operation(
+            "Scan",
+            "Read the Parquet files in Polars",
+            "Polars reads the same files and can group the rows by pickup year and month without DuckDB.",
+            move(
+              "storage",
+              "storage",
+              "engine",
+              "3 Parquet files",
+              "data",
+              true,
+            ),
+            codeView("Python scan", "pl.scan_parquet(rutas)"),
+          ),
+          operation(
+            "Return",
+            "Verify the trip count",
+            "The Polars row count matches the total recorded in SQLite. The script then computes average fare and tip by month.",
+            move("result", "engine", "result", "9,554,722 trips", "sql"),
+            rowView("Row count check", [
+              ["SQLite", "9,554,722"],
+              ["Polars", "9,554,722"],
+            ]),
+          ),
+        ];
+      }
+
+      const traceFor = {
+        source: sourceTrace,
+        define: setupTrace,
+        ingest: writeTrace,
+        catalog: inspectTrace,
+        query: readTrace,
+        python: pythonTrace,
+      };
+
+      function routeFor(name, isReversed) {
+        const map = $("#map").getBoundingClientRect();
+        const box =
+          nodes[name === "download" ? "source" : name].getBoundingClientRect();
+        const engine = nodes.engine.getBoundingClientRect();
+        const x = (position) => Math.round(position - map.left);
+        const y = (position) => Math.round(position - map.top);
+        const centerX = (rect) => x(rect.left + rect.width / 2);
+        const centerY = (rect) => y(rect.top + rect.height / 2);
+        const near = 2;
+
+        if (name === "download") {
+          return "M" + centerX(box) + " 23 V" + y(box.top - near);
+        }
+        if (name === "source") {
+          return (
+            "M" +
+            x(box.right + near) +
+            " " +
+            centerY(box) +
+            " H" +
+            x(engine.left - near)
+          );
+        }
+        if (name === "result") {
+          return (
+            "M" +
+            x(engine.right + near) +
+            " " +
+            centerY(engine) +
+            " H" +
+            x(box.left - near)
+          );
+        }
+
+        const startX = centerX(engine) + (name === "catalog" ? -11 : 11);
+        const startY = y(engine.bottom + near);
+        const endX = centerX(box);
+        const endY = y(box.top - near);
+        const middleY = Math.round(startY + (endY - startY) * 0.34);
+        const bend = Math.min(7, Math.max(2, Math.floor((endY - startY) / 5)));
+        const sign = Math.sign(endX - startX);
+        const from = startX + sign * bend;
+        const to = endX - sign * bend;
+
+        if (isReversed) {
+          return (
+            "M" +
+            endX +
+            " " +
+            endY +
+            " V" +
+            (middleY + bend) +
+            " Q" +
+            endX +
+            " " +
+            middleY +
+            " " +
+            to +
+            " " +
+            middleY +
+            " H" +
+            from +
+            " Q" +
+            startX +
+            " " +
+            middleY +
+            " " +
+            startX +
+            " " +
+            (middleY - bend) +
+            " V" +
+            startY
+          );
+        }
+        return (
+          "M" +
+          startX +
+          " " +
+          startY +
+          " V" +
+          (middleY - bend) +
+          " Q" +
+          startX +
+          " " +
+          middleY +
+          " " +
+          from +
+          " " +
+          middleY +
+          " H" +
+          to +
+          " Q" +
+          endX +
+          " " +
+          middleY +
+          " " +
+          endX +
+          " " +
+          (middleY + bend) +
+          " V" +
+          endY
+        );
+      }
+
+      function routeLabel(step) {
+        const phase = phases[phaseIndex].id;
+        const names = {
+          ...nodeNames,
+          source: phase === "query" ? "SQL client" : "Raw files",
+          engine: phase === "python" ? "Python" : "DuckDB",
+          result: phase === "query" ? "SQL client" : "Results",
+        };
+        return step.from === step.to
+          ? "Inside " + names[step.to]
+          : names[step.from] + " → " + names[step.to];
+      }
+
+      function payloadAnchor(node, mapBounds) {
+        if (node === "external") {
+          const card = nodes.source.getBoundingClientRect();
+          return { x: card.left + card.width / 2 - mapBounds.left, y: 22 };
+        }
+        const card = nodes[node].getBoundingClientRect();
+        return {
+          x: card.left + card.width / 2 - mapBounds.left,
+          y: card.top - mapBounds.top,
+        };
+      }
+
+      function blend(from, to, fraction) {
+        return {
+          x: from.x + (to.x - from.x) * fraction,
+          y: from.y + (to.y - from.y) * fraction,
+        };
+      }
+
+      function paintPayload() {
+        const payload = $("#trace-payload");
+        const map = $("#map");
+        const progress = reduceMotion.matches
+          ? 1
+          : Math.min(elapsed / flightDuration, 1);
+        let point = receiverAnchor;
+        if (activePath) {
+          const eased = progress * progress * (3 - 2 * progress);
+          const routeProgress = Math.max(0, Math.min((eased - 0.15) / 0.7, 1));
+          point = activePath.getPointAtLength(activeLength * routeProgress);
+          if (eased < 0.15) point = blend(senderAnchor, point, eased / 0.15);
+          if (eased > 0.85)
+            point = blend(point, receiverAnchor, (eased - 0.85) / 0.15);
+          $("#wire-progress").style.strokeDasharray =
+            activeLength * routeProgress + " " + (activeLength + 1);
+        }
+        const x = Math.min(
+          Math.max(point.x, payload.offsetWidth / 2 + 4),
+          map.clientWidth - payload.offsetWidth / 2 - 4,
+        );
+        const y = Math.max(point.y, payload.offsetHeight + 9);
+
+        payload.style.transform =
+          "translate(" +
+          x +
+          "px, " +
+          y +
+          "px) translate(-50%, calc(-100% - 6px))";
+        payload.dataset.progress = progress.toFixed(3);
+        payload.dataset.inTransit = String(
+          progress > 0 && progress < 1 && Boolean(activePath),
+        );
+        map.dataset.arrived = String(progress === 1);
+        const button = $('#trace-steps [aria-current="step"]');
+        button?.style.setProperty("--travel", progress.toFixed(3));
+      }
+
+      function updateMap() {
+        const step = timeline[stepIndex];
+        if (!step) return;
+        for (const [name, wire] of Object.entries(wires)) {
+          const isActive = step.edge === name;
+          wire.classList.toggle("is-active", isActive);
+          wire.setAttribute(
+            "marker-end",
+            isActive ? "url(#arrow-active)" : "url(#arrow-muted)",
+          );
+          wire.setAttribute("d", routeFor(name, isActive && step.reverse));
+          if (name === "download") wire.toggleAttribute("hidden", !isActive);
+        }
+
+        activePath = step.edge ? wires[step.edge] : null;
+        activeLength = activePath?.getTotalLength() || 0;
+        const mapBounds = $("#map").getBoundingClientRect();
+        senderAnchor = payloadAnchor(step.from, mapBounds);
+        receiverAnchor = payloadAnchor(step.to, mapBounds);
+        const trail = $("#wire-progress");
+        trail.toggleAttribute("hidden", !activePath);
+        if (activePath) trail.setAttribute("d", activePath.getAttribute("d"));
+        paintPayload();
+      }
+
+      function renderTrace() {
+        const phase = phases[phaseIndex];
+        const step = timeline[stepIndex];
+        const python = phase.id === "python";
+        const reading = phase.id === "query";
+        const downloading = phase.id === "source";
+        const map = $("#map");
+        map.dataset.tone = step.tone;
+        $("#trace-position").textContent =
+          "Operation " + (stepIndex + 1) + " / " + timeline.length;
+        $("#trace-route").textContent = routeLabel(step);
+        $("#trace-title").textContent = step.title;
+        $("#flow-copy").textContent = step.description;
+        $("#trace-inspector").innerHTML =
+          step.view +
+          (step.note
+            ? '<p class="sample-note">' + escapeText(step.note) + "</p>"
+            : "");
+        $("#previous-step").disabled = stepIndex === 0;
+        $("#next-step").disabled = stepIndex === timeline.length - 1;
+        renderFileState();
+        $$("[data-trace-step]").forEach((button, index) => {
+          if (index === stepIndex) button.setAttribute("aria-current", "step");
+          else button.removeAttribute("aria-current");
+        });
+
+        $("#source-role").textContent = reading ? "Input" : "Input · raw/";
+        $("#source-name").textContent = reading
+          ? "SQL client"
+          : downloading
+            ? "NYC TLC"
+            : "Raw files";
+        $("#source-path").textContent = reading
+          ? "Query text"
+          : "Parquet + CSV";
+        $("#source-icon").setAttribute(
+          "href",
+          reading ? "#i-python" : "#i-source",
+        );
+        $("#engine-icon").setAttribute(
+          "href",
+          python ? "#i-python" : "#i-compute",
+        );
+        $("#engine-name").textContent = python ? "Python reader" : "DuckDB";
+        $("#engine-detail").textContent = python
+          ? "sqlite3 + Polars"
+          : "DuckLake extension";
+        $("#download-route").hidden = !downloading;
+        $("#catalog-route").hidden = step.edge === "catalog";
+        $("#storage-route").hidden = step.edge === "storage";
+
+        for (const [name, node] of Object.entries(nodes)) {
+          node.classList.toggle(
+            "is-active",
+            step.from === name || step.to === name,
+          );
+          node.classList.toggle(
+            "is-sender",
+            step.from === name && step.from !== step.to,
+          );
+          node.classList.toggle("is-target", step.to === name);
+          const target = traceTarget(name);
+          const destination =
+            target === undefined
+              ? phases.find((candidate) => candidate.id === nodePhases[name])
+                  .title
+              : timeline[target].title;
+          node.setAttribute(
+            "aria-label",
+            node.querySelector("strong").textContent + ". Show " + destination,
+          );
+        }
+        $("#payload-label").textContent = step.payload;
+        $("#payload-kind").textContent = {
+          sql: "SQL",
+          catalog: "METADATA",
+          data: "DATA",
+        }[step.tone];
+        $("#trace-payload").hidden = false;
+        updateMap();
+      }
+
+      function renderPlayback() {
+        $("#play").setAttribute("aria-pressed", String(playing));
+        $("#play-icon").setAttribute("href", playing ? "#i-pause" : "#i-play");
+        $("#play-label").textContent = playing
+          ? "Pause trace"
+          : paused
+            ? "Resume trace"
+            : finished
+              ? "Replay phase"
+              : "Play phase";
+      }
+
+      function stopClock() {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        lastFrame = null;
+      }
+
+      function tick(time) {
+        if (lastFrame !== null) elapsed += Math.min(time - lastFrame, 80);
+        lastFrame = time;
+        paintPayload();
+
+        if (playing && elapsed >= stepDuration) {
+          if (stepIndex === timeline.length - 1) {
+            stopClock();
+            finished = true;
+            playing = false;
+            renderPlayback();
+            return;
+          }
+          stepIndex++;
+          elapsed = 0;
+          renderTrace();
+        }
+
+        if (!playing && elapsed >= flightDuration) {
+          stopClock();
+          return;
+        }
+        frame = requestAnimationFrame(tick);
+      }
+
+      function selectStep(index, animate = true) {
+        if (index < 0 || index >= timeline.length) return;
+        stopClock();
+        playing = false;
+        paused = false;
+        finished = false;
+        stepIndex = index;
+        elapsed = 0;
+        renderPlayback();
+        renderTrace();
+        if (animate && !reduceMotion.matches)
+          frame = requestAnimationFrame(tick);
+      }
+
+      function resetTimeline(index = 0) {
+        timeline = traceFor[phases[phaseIndex].id]();
+        $("#trace-steps").innerHTML = timeline
+          .map(
+            (step, index) =>
+              '<li><button type="button" data-trace-step="' +
+              index +
+              '"><span>' +
+              (index + 1) +
+              "</span>" +
+              escapeText(step.label) +
+              "</button></li>",
+          )
+          .join("");
+        selectStep(Math.min(index, timeline.length - 1), false);
+      }
+
+      function renderPhase() {
+        const phase = phases[phaseIndex];
+        $("#phase-title").textContent = phase.title;
+        $("#phase-description").innerHTML = phase.description;
+        $("#phase-position").textContent =
+          "Phase " + (phaseIndex + 1) + " of " + phases.length;
+        $("#script-link").href = "../sql/" + phase.script;
+        $("#script-link code").textContent = phase.script;
+        $("#progress").textContent =
+          String(phaseIndex + 1).padStart(2, "0") +
+          " / " +
+          String(phases.length).padStart(2, "0");
+        $("#previous").disabled = phaseIndex === 0;
+        $("#next").disabled = phaseIndex === phases.length - 1;
+        $$("[data-phase]").forEach((button) =>
+          button.setAttribute(
+            "aria-pressed",
+            String(button.dataset.phase === phase.id),
+          ),
+        );
+        renderDetail();
+        resetTimeline();
+      }
+
+      function goTo(index) {
+        if (index < 0 || index >= phases.length) return;
+        phaseIndex = index;
+        renderPhase();
+      }
+
+      function activatePhase(id) {
+        goTo(phases.findIndex((phase) => phase.id === id));
+      }
+
+      function traceTarget(name) {
+        const phase = phases[phaseIndex].id;
+        if (phase === "query") {
+          const targets = {
+            source: 0,
+            engine: 1,
+            catalog: 2,
+            storage: queries[query].reads.length ? 3 : 2,
+            result: timeline.length - 1,
+          };
+          return targets[name];
+        }
+        if (phase === "ingest" && snapshot > 3)
+          return { source: 0, engine: 1, storage: 2, catalog: 3 }[name];
+        return undefined;
+      }
+
+      $("#phase-nav").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-phase]");
+        if (button) activatePhase(button.dataset.phase);
+      });
+
+      $("#phase-nav").addEventListener("keydown", (event) => {
+        if (!event.target.matches("[data-phase]")) return;
+        const buttons = $$("[data-phase]");
+        const focused = buttons.indexOf(event.target);
+        const indexes = {
+          ArrowDown: (focused + 1) % phases.length,
+          ArrowRight: (focused + 1) % phases.length,
+          ArrowUp: (focused - 1 + phases.length) % phases.length,
+          ArrowLeft: (focused - 1 + phases.length) % phases.length,
+          Home: 0,
+          End: phases.length - 1,
+        };
+        if (!Object.hasOwn(indexes, event.key)) return;
+        event.preventDefault();
+        buttons[indexes[event.key]].focus();
+        goTo(indexes[event.key]);
+      });
+
+      Object.entries(nodes).forEach(([name, node]) => {
+        node.addEventListener("click", () => {
+          const target = traceTarget(name);
+          if (target === undefined) activatePhase(nodePhases[name]);
+          else selectStep(target);
+        });
+      });
+
+      $("#phase-detail").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-snapshot], [data-query]");
+        if (!button) return;
+        if (button.hasAttribute("data-snapshot")) {
+          snapshot = Number(button.dataset.snapshot);
+          renderDetail('[data-snapshot="' + snapshot + '"]');
+        } else {
+          query = button.dataset.query;
+          renderDetail('[data-query="' + query + '"]');
+        }
+        resetTimeline();
+      });
+
+      $("#phase-detail").addEventListener("change", (event) => {
+        if (event.target.id !== "catalog-choice") return;
+        catalogView = event.target.value;
+        resetTimeline(1);
+      });
+
+      $("#trace-steps").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-trace-step]");
+        if (button) selectStep(Number(button.dataset.traceStep));
+      });
+      $("#previous-step").addEventListener("click", () =>
+        selectStep(stepIndex - 1),
+      );
+      $("#next-step").addEventListener("click", () =>
+        selectStep(stepIndex + 1),
+      );
+      $("#play").addEventListener("click", () => {
+        stopClock();
+        if (playing) {
+          playing = false;
+          paused = true;
+          renderPlayback();
+          return;
+        }
+        if (finished) {
+          stepIndex = 0;
+          finished = false;
+          renderTrace();
+        }
+        if (!paused) elapsed = 0;
+        playing = true;
+        paused = false;
+        renderPlayback();
+        frame = requestAnimationFrame(tick);
+      });
+      $("#previous").addEventListener("click", () => goTo(phaseIndex - 1));
+      $("#next").addEventListener("click", () => goTo(phaseIndex + 1));
+      reduceMotion.addEventListener("change", updateMap);
+      renderPhase();
+      new ResizeObserver(updateMap).observe($("#map"));
+    </script>
+  </body>
+</html>
