@@ -2,6 +2,8 @@
 
 DuckLake is a table format that stores data in Parquet and tracks table versions in a SQL catalog. This project uses NYC taxi trips to show how that works, how other formats track the same information, and when each setup makes sense.
 
+[Open the interactive DuckLake architecture diagram](architecture-diagram/DuckLake_Architecture.html). From a local checkout, open the HTML file directly in your browser.
+
 ## How DuckLake reads March trips
 
 The demo uses 9,554,722 trips from January through March 2024. DuckDB uses the catalog to find which files belong to the current snapshot and match the March partition. [NYC TLC Trip Record Data](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page)
