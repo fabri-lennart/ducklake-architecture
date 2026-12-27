@@ -116,15 +116,16 @@ Hotdata uses DuckLake in production with the Apache DataFusion query engine. Its
 
 ## Run the demo
 
-You'll need the DuckDB CLI, Bash, and `curl`. Run the commands from the repository root. The build installs the `ducklake` and `sqlite` extensions. If `catalog.sqlite` and `data/` already contain the loaded demo, start with `03_inspect_catalog.sql`.
+You'll need the DuckDB CLI, Bash, and `curl`. Run the commands from the repository root. The build installs the `ducklake` and `sqlite` extensions. If `catalog.sqlite` and `data/` already contain the loaded demo, start with the catalog walkthrough below.
 
 ```bash
 bash sql/00_download_data.sh
 duckdb -f sql/01_build_lake.sql
 duckdb -f sql/02_load_months.sql
-duckdb -f sql/03_inspect_catalog.sql
 duckdb -f sql/04_queries.sql
 ```
+
+To browse the catalog from a SQLite client, open `catalog.sqlite` and follow the [commented SQL walkthrough](sql/06_explore_catalog_sqlite.sql). Run one statement at a time to trace table definitions, snapshots, partitions, and the Parquet files they refer to.
 
 To see the March file scan, run this in the DuckDB CLI from the repository root.
 
